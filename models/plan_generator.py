@@ -175,6 +175,45 @@ def apply_team_ideas(weeks: list[list[dict]], ideas: list[dict],
     return weeks
 
 
+_FMT_HINTS = (("рилс", "reel"), ("reel", "reel"), ("видео", "reel"), ("ролик", "reel"),
+              ("карусел", "carousel"), ("carousel", "carousel"), ("чек-лист", "carousel"),
+              ("анимац", "animation"), ("статик", "static"), ("static", "static"))
+
+
+def _bank_format(item: dict) -> str:
+    t = (item.get("text") or "").lower()
+    return next((f for k, f in _FMT_HINTS if k in t), "")
+
+
+def _bank_adapt(item: dict) -> str:
+    """Из разбора Джека — только «Как адаптировать нам» (без «почему зашло»)."""
+    an = item.get("analysis") or ""
+    if an.startswith("⚠️"):
+        return ""
+    m = re.search(r"Как адаптировать нам\W*(.*?)(?:\*\*⛔|$)", an, re.S)
+    return re.sub(r"\s+", " ", (m.group(1) if m else an)).strip()[:700]
+
+
+def place_bank_ideas(weeks: list[list[dict]], bank: list[dict]) -> list[dict]:
+    """Поставить идеи из банка в свободные дни месяца (решение Марии 2026-12-14).
+
+    Раньше Джек сам решал, брать ли идею из банка, и почти всегда подменял её своим
+    концептом: из 13 идей в январь попали 2, и те искажённые. Теперь банк заполняет
+    свободные слоты по порядку добавления (кроме «фото от блогера»), слот становится
+    занятым, а Джек идею только разворачивает. Не влезшее остаётся в банке на следующий месяц.
+    """
+    free = [s for w in weeks for s in w if not s.get("fixed") and s.get("format") != "blogger_photo"]
+    placed = []
+    for slot, item in zip(free, bank):
+        idea = {"id": "bank-" + item["id"], "bank_id": item["id"], "date": slot["date"],
+                "title": re.sub(r"\s+", " ", item["text"]).strip()[:200],
+                "format": _bank_format(item), "owner": "", "pillar": "",
+                "adapt": _bank_adapt(item), "url": item.get("url", "")}
+        slot["fixed"] = [idea]
+        placed.append(idea)
+    return placed
+
+
 def free_slots(weeks: list[list[dict]]) -> int:
     return sum(1 for w in weeks for s in w if not s.get("fixed"))
 
@@ -191,9 +230,9 @@ def team_ideas_block(ideas: list[dict]) -> str:
         lines.append(f"  • {i['date']} «{i['title']}» [{_FORMAT_LABELS.get(i['format'], i['format'])}"
                      f"{', ' + i['pillar'] if i.get('pillar') else ''}]" + (f" — {brief}" if brief else ""))
     lines.append(
-        "Как с ними работать: НЕ удаляй, НЕ переписывай и НЕ ставь в `drop`. Разбери, что в них "
-        "общего (темы, товары, боли, тон), и предложи НОВЫЕ посты, которые эти идеи развивают и "
-        "дополняют — другой угол, другой формат, другой товар. Дословно не повторяй.")
+        "Как с ними работать: НЕ удаляй, НЕ переписывай и НЕ ставь в `drop`. Эти дни и ТЕМЫ уже "
+        "закрыты — в других днях НЕ делай пост на ту же тему (ни повтор, ни «вариант», ни "
+        "«обновление»). Учитывай их тон и товары, чтобы месяц был цельным и разнообразным.")
     return "\n".join(lines)
 
 
@@ -774,9 +813,11 @@ def develop_ideas(ideas: list[dict], strategy: dict, year: int, *, brand: str = 
     out: list[dict] = []
     for k in range(0, len(ideas), 6):
         chunk = ideas[k:k + 6]
-        lines = [f'- [{i["id"]}] {i["date"]} — «{i["title"]}»'
-                 + (f' [формат по названию: {_FORMAT_LABELS.get(i["format"], i["format"])}]'
+        lines = [f'- [{i["id"]}] {i["date"]} — {"ИЗ БАНКА ИДЕЙ: " if i.get("bank_id") else ""}«{i["title"]}»'
+                 + (f' [формат: {_FORMAT_LABELS.get(i["format"], i["format"])}]'
                     if i.get("format") in _ALLOWED_FORMATS else "")
+                 + (f'\n    ссылка-референс: {i["url"]}' if i.get("url") else "")
+                 + (f'\n    твой разбор этой идеи, «как адаптировать нам»: {i["adapt"]}' if i.get("adapt") else "")
                  for i in chunk]
         prompt = f"""\
 Команда сама придумала эти посты и поставила их в контент-план {brand}. Сейчас у каждого
@@ -794,6 +835,11 @@ def develop_ideas(ideas: list[dict], strategy: dict, year: int, *, brand: str = 
 
 Как разворачивать:
 - `date` и `title` — РОВНО как у команды, не меняй ни слова. В `idea_id` — id идеи.
+- Идеи «ИЗ БАНКА ИДЕЙ» — это описание задумки, а не название. Для них `title` придумай сам:
+  2-5 слов строчными, по смыслу идеи. Возьми лучший вариант из твоего разбора «как
+  адаптировать нам» (или собери из двух). Тема и механика — ровно как в идее, не уводи в
+  другую тему и не подменяй её концептом месяца. Идея пугающая или медицинская (болезни,
+  цены врача) — подай мягко и полезно, без страшилок и без обещаний лечения.
 - Смысл идеи — главный. Не подменяй её своей. Можно усилить хук и упаковку.
 - Формат: если он понятен из названия — бери его; иначе выбери сам
   (carousel / static / animation / reel). «фото от блогера» оставляй только если так в названии.
@@ -826,10 +872,17 @@ def develop_ideas(ideas: list[dict], strategy: dict, year: int, *, brand: str = 
                     "format": "blogger_photo" if i.get("format") == "blogger_photo" else "",
                     "owner": i.get("owner") or ""}
             post["date"] = i["date"]
+            if i.get("format") in _ALLOWED_FORMATS and i["format"] != "blogger_photo":
+                post["format"] = i["format"]           # формат, названный командой, не меняем
             norm = _normalise([post], [slot], team_roles, brand, market)
             if norm:
-                norm[0]["title"] = i["title"]          # название команды — дословно
-                norm[0]["idea_id"] = i["id"]
+                if i.get("bank_id"):                    # из банка: название Джека, ячейки нет
+                    norm[0]["bank_id"] = i["bank_id"]
+                    norm[0]["idea_id"] = ""
+                    norm[0]["title"] = norm[0].get("title") or i["title"][:60]
+                else:
+                    norm[0]["title"] = i["title"]      # название команды — дословно
+                    norm[0]["idea_id"] = i["id"]
                 out.append(norm[0])
     return out
 

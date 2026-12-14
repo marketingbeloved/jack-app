@@ -252,10 +252,15 @@ def _build_month(plan_generator, weeks, analysis, gy, gm, brand, market, extra,
         bank = idea_bank.unused(brand)
     except Exception:
         bank = []
+    # Идеи банка сами встают в свободные дни; Джек их разворачивает, а не выбирает.
+    placed = plan_generator.place_bank_ideas(weeks, bank)
+    placed_ids = {i["bank_id"] for i in placed}
+    bank_in_month = [b for b in bank if b["id"] in placed_ids]
     recent = plan_analytics.recent_titles(brand, gm)
     strategy = plan_generator.month_strategy(analysis, gy, gm, brand, extra,
                                              slots=plan_generator.free_slots(weeks),
-                                             ideas=ideas, bank=bank, recent=recent)
+                                             ideas=(ideas or []) + placed, bank=bank_in_month,
+                                             recent=recent)
     if strategy.get("error"):
         return {"fatal": f"Не получилось собрать стратегию: {strategy['error']}",
                 "raw": strategy.get("raw", "")}
@@ -275,7 +280,7 @@ def _build_month(plan_generator, weeks, analysis, gy, gm, brand, market, extra,
             got = plan_generator.generate_week(
                 week, strategy, analysis, i, len(weeks), brand=brand, market=market,
                 used_titles=used, extra=extra, owner_names=name_map, team_roles=roles,
-                ideas=ideas, bank=plan_generator._bank_for_month(strategy, bank, bank_used))
+                ideas=(ideas or []) + placed, bank=[])
         except Exception as e:  # noqa: BLE001 — одна неделя не должна ронять весь месяц
             errors.append(f"неделя {i}: {type(e).__name__}: {str(e)[:150]}")
             got = []
@@ -285,14 +290,20 @@ def _build_month(plan_generator, weeks, analysis, gy, gm, brand, market, extra,
         posts.extend(got)
         used.extend(p["title"] for p in got)
         bank_used.update(p["bank_id"] for p in got if p.get("bank_id"))
-    to_develop = plan_generator.ideas_to_develop(ideas)
+    to_develop = plan_generator.ideas_to_develop(ideas) + placed
     if to_develop:
-        progress(len(weeks) / (len(weeks) + 1), f"Дописывает ТЗ к вашим идеям ({len(to_develop)})…")
+        progress(len(weeks) / (len(weeks) + 1),
+                 f"Разворачивает ваши идеи: из плана {len(to_develop) - len(placed)}, из банка {len(placed)}…")
         try:
             posts.extend(plan_generator.develop_ideas(
                 to_develop, strategy, gy, brand=brand, market=market, extra=extra, team_roles=roles))
         except Exception as e:  # noqa: BLE001
             errors.append(f"идеи команды: {type(e).__name__}: {str(e)[:150]}")
+        done = {p.get("idea_id") for p in posts} | {"bank-" + p["bank_id"] for p in posts if p.get("bank_id")}
+        for i in to_develop:
+            if i["id"] not in done:
+                errors.append(f"{i['date']} «{i['title'][:60]}» — не развернулась, нажмите «Сгенерировать» ещё раз "
+                              f"или допишите ТЗ в ячейке")
         posts.sort(key=lambda p: p.get("iso", ""))
     history = plan_generator._history_titles(analysis, n=300, recent=recent)
     for p in posts:
