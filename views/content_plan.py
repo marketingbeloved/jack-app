@@ -421,7 +421,9 @@ def _formats() -> dict:
 
 def _post_types() -> list[str]:
     # В Threads продающих постов нет — категорию «Продающий» даже не предлагаем.
-    return ["engaging", "viral", "neutral"] if _is_threads() else ["engaging", "selling", "viral", "neutral"]
+    # В Substack тоже ничего не продаём (решение Марии, 2026-12-14).
+    return (["engaging", "viral", "neutral"] if _channel() in ("threads", "substack")
+            else ["engaging", "selling", "viral", "neutral"])
 
 
 # ─── Plan store (общая база) — даты/темы синхронятся у всех 4, правятся в UI ──
@@ -634,8 +636,7 @@ def render():
                    "Ingredients (Таня): по ней Джек пишет в нужном голосе и ставит подпись. "
                    "Публикуем только после «да» Дарьи.")
         legend = (_legend_pill("engaging", "Notes")
-                  + _legend_pill("viral", "письмо недели")
-                  + _legend_pill("selling", "письмо/Note с абзацем о товаре"))
+                  + _legend_pill("viral", "письмо недели"))
     else:
         st.markdown(f"# 📅 Контент-план · {brand} · {view_label}")
         st.caption("Календарь по неделям · цвет = категория · ➕ ТЗ в ячейке = Джек пишет ТЗ Вике. "
