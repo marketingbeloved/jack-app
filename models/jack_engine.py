@@ -1374,13 +1374,94 @@ def substack_author(pillar: str) -> str:
     return next((name for key, name in SUBSTACK_AUTHORS.items() if key in p), "")
 
 
+# Шаблоны карточек Notes (Вика, 1080×1350). Макет держит только эти лимиты.
+SUBSTACK_NOTE_TEMPLATES = {
+    "note_quote": ("Цитата", "QUOTE: одна фраза до 25 слов (крупно на карточке)."),
+    "note_mythfact": ("Миф / факт", "MYTH: до 15 слов\nFACT: до 30 слов"),
+    "note_checklist": ("Чек-лист", "TITLE: до 6 слов\n- пункт (до 16 слов)\n… всего 3–5 пунктов"),
+    "note_infographic": ("Инфографика",
+                         "TITLE: заголовок до 6 слов\nLEFT: название колонки (напр. Normal)\n- пункт (до 8 слов) ×3–4\n"
+                         "RIGHT: название колонки (напр. Worth a check)\n- пункт (до 8 слов) ×3–4"),
+    "note_photo": ("Фото с подписью", "CAPTION: строка до 10 слов\nФОТО: какое живое фото питомца нужно (по-русски)"),
+}
+_CARD_MARK = "на картинке"
+
+
 def _substack_note_body(text: str) -> str:
-    """Текст Note без служебной строки «Картинка: …»."""
-    return "\n".join(l for l in (text or "").split("\n")
-                     if not l.strip().lower().startswith("картинка:")).strip()
+    """Текст Note для ленты — без блока карточки и строки «Картинка: …»."""
+    out = []
+    for l in (text or "").split("\n"):
+        if l.strip().lower().startswith(_CARD_MARK):
+            break
+        if not l.strip().lower().startswith("картинка:"):
+            out.append(l)
+    return "\n".join(out).strip()
+
+
+def _strip_chatter(text: str) -> str:
+    """Убрать из текста Substack реплики Джека Марии на русском («Привет, Маша!», «апрувай…»).
+    Русский разрешён только в заглушках [ … ] и служебных строках карточки."""
+    keep = ("[", "на картинке", "картинка:", "фото:")
+    out = [l for l in (text or "").split("\n")
+           if not re.search(r"[А-Яа-яЁё]", l) or l.strip().lower().startswith(keep) or "[" in l]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def _wc(s: str) -> int:
+    return len(re.findall(r"[A-Za-z0-9'’]+", s or ""))
+
+
+def check_substack_card(text: str, tpl: str) -> list[str]:
+    """Проверка текста карточки по лимитам шаблона Вики."""
+    low = (text or "").lower()
+    i = low.find(_CARD_MARK)
+    if i < 0:
+        return ["нет блока «На картинке · …» с текстом карточки"]
+    card = text[i:].split("\n")[1:]
+    lines = [l.strip() for l in card if l.strip()]
+    field = lambda k: next((l.split(":", 1)[1].strip() for l in lines if l.upper().startswith(k + ":")), None)
+    bullets = lambda ls: [l.lstrip("-•* ").strip() for l in ls if l[:1] in "-•*"]
+    pr: list[str] = []
+    if tpl == "note_quote":
+        q = field("QUOTE")
+        if q is None: pr.append("нет строки QUOTE")
+        elif _wc(q) > 25: pr.append(f"цитата {_wc(q)} слов, нужно до 25")
+    elif tpl == "note_mythfact":
+        m, f = field("MYTH"), field("FACT")
+        if m is None or f is None: pr.append("нужны строки MYTH и FACT")
+        else:
+            if _wc(m) > 15: pr.append(f"MYTH {_wc(m)} слов, нужно до 15")
+            if _wc(f) > 30: pr.append(f"FACT {_wc(f)} слов, нужно до 30")
+    elif tpl == "note_checklist":
+        ttl, b = field("TITLE"), bullets(lines)
+        if ttl is None: pr.append("нет TITLE")
+        elif _wc(ttl) > 6: pr.append(f"заголовок {_wc(ttl)} слов, нужно до 6")
+        if not 3 <= len(b) <= 5: pr.append(f"пунктов {len(b)}, нужно 3–5")
+        long_ = [x for x in b if _wc(x) > 16]
+        if long_: pr.append(f"пункт длиннее 2 строк (>16 слов): «{long_[0][:40]}…»")
+    elif tpl == "note_infographic":
+        ttl = field("TITLE")
+        if ttl is None: pr.append("нет TITLE")
+        elif _wc(ttl) > 6: pr.append(f"заголовок {_wc(ttl)} слов, нужно до 6")
+        idx = {k: next((n for n, l in enumerate(lines) if l.upper().startswith(k + ":")), None)
+               for k in ("LEFT", "RIGHT")}
+        if None in idx.values():
+            pr.append("нужны колонки LEFT и RIGHT")
+        else:
+            cols = {"LEFT": bullets(lines[idx["LEFT"] + 1: idx["RIGHT"]]),
+                    "RIGHT": bullets(lines[idx["RIGHT"] + 1:])}
+            for k, b in cols.items():
+                if not 3 <= len(b) <= 4: pr.append(f"в колонке {k} {len(b)} пунктов, нужно 3–4")
+                if any(_wc(x) > 8 for x in b): pr.append(f"в колонке {k} пункт длиннее 8 слов")
+    elif tpl == "note_photo":
+        c = field("CAPTION")
+        if c is None: pr.append("нет CAPTION")
+        elif _wc(c) > 10: pr.append(f"подпись {_wc(c)} слов, нужно до 10")
+    return pr
 
 
 def check_substack_post(text: str, kind: str = "note") -> list[str]:
+    # kind: 'article' | 'note' | 'note_<шаблон>' (см. SUBSTACK_NOTE_TEMPLATES)
     """Претензии к тексту для Substack по брифу: заявления, продажа, длины, структура."""
     problems: list[str] = []
     body = (text or "").replace(SUBSTACK_DISCLAIMER, "")
@@ -1390,7 +1471,9 @@ def check_substack_post(text: str, kind: str = "note") -> list[str]:
     sell = sorted({m.group(0) for p in _SUBSTACK_SELLING for m in re.finditer(p, body, re.I)})
     if sell:
         problems.append("скидки / «купи сейчас» (нельзя): " + ", ".join(f"«{x}»" for x in sell))
-    if kind == "note":
+    if kind.startswith("note"):
+        if kind in SUBSTACK_NOTE_TEMPLATES:
+            problems += check_substack_card(text, kind)
         note = _substack_note_body(text)
         if len(note) > SUBSTACK_NOTE_LIMIT:
             problems.append(f"Note длиннее {SUBSTACK_NOTE_LIMIT} знаков ({len(note)})")
@@ -1414,7 +1497,7 @@ def check_substack_post(text: str, kind: str = "note") -> list[str]:
 
 def substack_post(title: str, pillar: str = "", brand: str = "BelovedPets", kind: str = "note",
                   extra: str = "") -> str:
-    """Готовый текст для Substack: kind='article' — письмо недели, 'note' — Note."""
+    """Готовый текст для Substack: kind='article' — письмо недели, 'note' / 'note_<шаблон>' — Note."""
     system = _system_prompt(brand)
     for mod, fn in (("models.jack_lessons", "render_rules_for_prompt"),
                     ("models.audience_insights", "render_for_prompt")):
@@ -1484,22 +1567,32 @@ def substack_post(title: str, pillar: str = "", brand: str = "BelovedPets", kind
             - 1–5 предложений, до {SUBSTACK_NOTE_LIMIT} знаков. Одна мысль: наблюдение, маленький
               совет, мнение или вопрос. Можно 1–2 эмодзи (🐾 🧡 ✨), без хэштегов.
             - Последняя строка текста — подпись автора: «— {sign}».
-            - Note всегда публикуется с картинкой: после подписи отдельной строкой по-русски
-              «Картинка: …» — какое фото/картинка подойдёт (одна фраза).
         """)
+        if kind in SUBSTACK_NOTE_TEMPLATES:
+            tname, tspec = SUBSTACK_NOTE_TEMPLATES[kind]
+            task += textwrap.dedent(f"""
+                - Note публикуется с карточкой Вики, шаблон «{tname}» (1080×1350). Макет НЕ
+                  растягивается: лимиты слов — жёсткие. После подписи пустая строка, затем блок
+                  ровно в таком виде (метки латиницей, текст карточки на английском):
+                На картинке · {tname}:
+            """) + tspec + "\n"
+        else:
+            task += ("- Note всегда публикуется с картинкой: после подписи отдельной строкой по-русски\n"
+                     "  «Картинка: …» — какое фото/картинка подойдёт (одна фраза).\n")
         timeout = 120
-    user = task + "\n" + common + "\nВыдай только текст (без вступлений и без ``` )."
+    user = (task + "\n" + common + "\nВыдай только сам текст — без приветствий, обращений к Марии, "
+            "комментариев и вопросов про апрув/Notion (без ``` ).")
     out = call_claude(user, system, timeout=timeout)
     if out.startswith("__ERROR__"):
         return "⚠️ " + out.replace("__ERROR__", "").strip()
-    out = re.sub(r"^```(?:markdown)?\s*|\s*```$", "", out.strip()).strip()
+    out = _strip_chatter(re.sub(r"^```(?:markdown)?\s*|\s*```$", "", out.strip()).strip())
     problems = check_substack_post(out, kind)
     if problems:
         fix = (user + "\n\nПРЕДЫДУЩИЙ ВАРИАНТ ЗАБРАКОВАН:\n" + "\n".join(f"- {p}" for p in problems)
                + "\n\nПерепиши целиком без этих ошибок.\n\nПредыдущий вариант:\n" + out)
         second = call_claude(fix, system, timeout=timeout)
         if not second.startswith("__ERROR__"):
-            second = re.sub(r"^```(?:markdown)?\s*|\s*```$", "", second.strip()).strip()
+            second = _strip_chatter(re.sub(r"^```(?:markdown)?\s*|\s*```$", "", second.strip()).strip())
             left = check_substack_post(second, kind)
             out = second if not left else (
                 "⚠️ Проверка: " + "; ".join(left) + "\n(исправь вручную)\n\n" + second)

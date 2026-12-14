@@ -363,9 +363,15 @@ CHANNELS = {"main": "📸 Instagram / TikTok", "threads": "🧵 Threads", "subst
 SUBSTACK_FORMATS = {
     "": "— не указан",
     "article": "✉️ письмо (вс 8:00 NY)",
-    "note": "✏️ Note (текст + картинка)",
+    "note": "✏️ Note (шаблон не выбран)",
+    # 5 шаблонов Вики 1080×1350 — текст на карточке строго в лимиты шаблона
+    "note_quote": "💬 Note · цитата",
+    "note_mythfact": "❌ Note · миф / факт",
+    "note_checklist": "✅ Note · чек-лист",
+    "note_infographic": "📊 Note · инфографика",
+    "note_photo": "📷 Note · фото с подписью",
 }
-SUBSTACK_TEXT_FORMATS = ("", "article", "note")
+SUBSTACK_TEXT_FORMATS = tuple(SUBSTACK_FORMATS)
 SUBSTACK_RUBRICS = ("Health", "Behavior", "Ingredients")
 
 THREADS_FORMATS = {
@@ -981,6 +987,9 @@ def _brief_editor(pid: str, item: dict, entry: dict, brand: str, market: str, da
                      "напр.: карусель 4 слайда, добавь UK-флаг, акцент на натуральность"),
     )
 
+    if threads and substack and sb_kind in ("", "note"):
+        st.caption("Выбери шаблон Note в «✏️ Изменить пост → Формат» — тогда Джек впишет "
+                   "текст карточки в лимиты шаблона.")
     if threads and substack and st.button(
             "🐾 Джек, напиши письмо" if sb_kind == "article" else "🐾 Джек, напиши Note",
             key=f"gen_{pid}", use_container_width=True, type="primary"):
