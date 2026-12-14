@@ -354,7 +354,19 @@ def views_available(today: date | None = None, plan: dict | None = None) -> dict
 # Threads — канал узнаваемости без продаж (решение Марии, 2026-11-03), поэтому его
 # план живёт отдельно (ключ plan_<brand>_threads) и не мешается с IG/TikTok.
 # Переключатель канала — вверху страницы; всё ниже читает его из session_state.
-CHANNELS = {"main": "📸 Instagram / TikTok", "threads": "🧵 Threads"}
+CHANNELS = {"main": "📸 Instagram / TikTok", "threads": "🧵 Threads", "substack": "📰 Substack"}
+
+# Substack (бриф Марии, 2026-12-14, проект BP-Work/09 Substack): письмо раз в неделю
+# (вс 8:00 NY) + 5 Notes в неделю (будни вечером NY). Три автора по рубрикам:
+# Health — Дарья, Behavior — Маша, Ingredients — Таня. Только тексты: ТЗ Вике отсюда
+# не ставим (у неё всё есть).
+SUBSTACK_FORMATS = {
+    "": "— не указан",
+    "article": "✉️ письмо (вс 8:00 NY)",
+    "note": "✏️ Note (текст + картинка)",
+}
+SUBSTACK_TEXT_FORMATS = ("", "article", "note")
+SUBSTACK_RUBRICS = ("Health", "Behavior", "Ingredients")
 
 THREADS_FORMATS = {
     "": "— не указан",
@@ -390,8 +402,21 @@ def _is_threads() -> bool:
     return _channel() == "threads"
 
 
+def _is_substack() -> bool:
+    return _channel() == "substack"
+
+
+def _is_text_item(item: dict) -> bool:
+    """В ячейке готовый текст (пишет Джек), а не ТЗ исполнителю."""
+    if _is_threads():
+        return True
+    return _is_substack() and item.get("format", "") in SUBSTACK_TEXT_FORMATS
+
+
 def _formats() -> dict:
-    return THREADS_FORMATS if _is_threads() else POST_FORMATS
+    if _is_threads():
+        return THREADS_FORMATS
+    return SUBSTACK_FORMATS if _is_substack() else POST_FORMATS
 
 
 def _post_types() -> list[str]:
@@ -401,13 +426,14 @@ def _post_types() -> list[str]:
 
 # ─── Plan store (общая база) — даты/темы синхронятся у всех 4, правятся в UI ──
 def _plan_key(brand: str) -> str:
-    return f"plan_{brand.lower()}" + ("_threads" if _is_threads() else "")
+    ch = _channel()
+    return f"plan_{brand.lower()}" + ("" if ch == "main" else f"_{ch}")
 
 
 def load_plan(brand: str) -> dict:
     """Сетка плана из общей базы (Supabase). Первый раз засевается из захардкоженного
     каркаса (чтобы июньский BelovedPets не потерялся), дальше — источник правды облако."""
-    seed = {} if _is_threads() else PLANS_BY_BRAND.get(brand, {})
+    seed = {} if _channel() != "main" else PLANS_BY_BRAND.get(brand, {})
     try:
         from models import shared_store
         if shared_store.configured():
@@ -434,7 +460,7 @@ def add_plan_post(brand: str, date_key: str, title: str, ptype: str, pillar: str
                   owner: str = "", fmt: str = "") -> str:
     import uuid
     plan = load_plan(brand)
-    pid = (f"{brand[:2].lower()}{'th' if _is_threads() else ''}"
+    pid = (f"{brand[:2].lower()}{ {'threads': 'th', 'substack': 'sb'}.get(_channel(), '') }"
            f"{date_key.replace('.', '')}{uuid.uuid4().hex[:3]}")
     plan.setdefault(date_key, []).append(
         {"id": pid, "title": title.strip(), "type": ptype, "pillar": pillar.strip(),
@@ -574,6 +600,7 @@ def render():
     st.radio("Канал", list(CHANNELS.keys()), format_func=CHANNELS.get, horizontal=True,
              key="plan_channel", label_visibility="collapsed")
     threads = _is_threads()
+    substack = _is_substack()
 
     # План читаем ДО селектора: если посты на следующий месяц уже заведены, месяц
     # показываем, не дожидаясь 20-го числа.
@@ -600,6 +627,15 @@ def render():
                    "В ячейке — готовый текст поста; публикуем только после «да».")
         legend = (_legend_pill("engaging", "вопрос, ветка-польза, история, опрос")
                   + _legend_pill("viral", "фото-ветка, игра, праздник"))
+    elif substack:
+        st.markdown(f"# 📰 Substack · {brand} · {view_label}")
+        st.caption("Письмо раз в неделю (вс 8:00 NY) + 5 Notes в неделю (будни вечером NY). "
+                   "В «Пиллар» пиши рубрику — Health (Дарья) / Behavior (Маша) / "
+                   "Ingredients (Таня): по ней Джек пишет в нужном голосе и ставит подпись. "
+                   "Публикуем только после «да» Дарьи.")
+        legend = (_legend_pill("engaging", "Notes")
+                  + _legend_pill("viral", "письмо недели")
+                  + _legend_pill("selling", "письмо/Note с абзацем о товаре"))
     else:
         st.markdown(f"# 📅 Контент-план · {brand} · {view_label}")
         st.caption("Календарь по неделям · цвет = категория · ➕ ТЗ в ячейке = Джек пишет ТЗ Вике. "
@@ -642,7 +678,11 @@ def render():
 
     st.markdown(_GRID_CSS, unsafe_allow_html=True)
 
-    if threads:
+    if substack:
+        market = "US"
+        st.caption("Нажми на пост в ячейке → 💬/➕ Текст. Формат (письмо / Note) выбирается "
+                   "при добавлении поста.")
+    elif threads:
         market = "US"
         st.caption("Нажми на пост в ячейке → там текст поста. 💬 = текст уже есть, "
                    "➕ = Джек напишет текст по теме.")
@@ -712,7 +752,7 @@ def render():
 
     # ─── Brief Jack form ─────────────────────────────────────────────────────
     # Концепты рилсов строятся вокруг товаров — для Threads это не нужно.
-    if threads:
+    if threads or substack:
         return
     st.markdown('<div class="section-label" style="margin-top:24px;">🚀 Brief Jack to generate concepts</div>', unsafe_allow_html=True)
     with st.form("brief_jack"):
@@ -845,7 +885,7 @@ def _render_cell(d: date, key: str, items: list[dict], briefs: dict, brand: str,
                 f'<div class="cell-item-title">{dot}{html.escape(it["title"])}</div>{meta}</div>',
                 unsafe_allow_html=True,
             )
-            _word = "Текст" if _is_threads() else "ТЗ"
+            _word = "Текст" if _is_text_item(it) else "ТЗ"
             with st.popover(f"💬 {_word}" if has else f"➕ {_word}", use_container_width=True):
                 _brief_editor(pid, it, entry, brand, market, key, owners)
 
@@ -878,8 +918,10 @@ def _brief_editor(pid: str, item: dict, entry: dict, brand: str, market: str, da
     who_gen = _meta.get("gen") or _meta["name"]      # родительный: «Вики» / «Дины»
     who_name = _meta["name"]                          # именительный
     who_role = (_meta.get("role") or "").lower()
-    threads = _is_threads()
-    doc = "текст поста" if threads else f"ТЗ для {who_gen}"
+    substack = _is_substack()
+    sb_kind = item.get("format", "") if substack else ""
+    threads = _is_text_item(item)   # «текстовый» пост: Threads, статья или Note-текст Substack
+    doc = ("текст письма" if sb_kind == "article" else "текст поста") if threads else f"ТЗ для {who_gen}"
 
     # Сам пост: тема, цвет, пиллар, дата. ТЗ при этом сохраняется — оно привязано к id.
     with st.expander("✏️ Изменить пост (тема, цвет, дата)"):
@@ -938,7 +980,21 @@ def _brief_editor(pid: str, item: dict, entry: dict, brand: str, market: str, da
                      "напр.: карусель 4 слайда, добавь UK-флаг, акцент на натуральность"),
     )
 
-    if threads and st.button("🐾 Джек, напиши текст поста", key=f"gen_{pid}",
+    if threads and substack and st.button(
+            "🐾 Джек, напиши письмо" if sb_kind == "article" else "🐾 Джек, напиши Note",
+            key=f"gen_{pid}", use_container_width=True, type="primary"):
+        from models.jack_engine import substack_post
+        with st.spinner("🐾 Джек пишет для Substack…" + (" Письмо — до пары минут." if sb_kind == "article" else "")):
+            txt = substack_post(title=item["title"], pillar=item.get("pillar", ""),
+                                brand=brand, kind=sb_kind or "note", extra=wish)
+        if txt.startswith("⚠️") and "\n\n" not in txt:
+            st.error(txt)
+        else:
+            plan_briefs.save(pid, txt, title=item["title"], pillar=item.get("pillar", ""),
+                             updated=_now(), link=link, wish=wish)
+            st.rerun()
+
+    if threads and not substack and st.button("🐾 Джек, напиши текст поста", key=f"gen_{pid}",
                              use_container_width=True, type="primary"):
         from models.jack_engine import threads_post
         _fmt_now = THREADS_FORMATS.get(item.get("format", ""), "") if item.get("format") else ""
@@ -957,7 +1013,7 @@ def _brief_editor(pid: str, item: dict, entry: dict, brand: str, market: str, da
                                  use_container_width=True, type="primary"):
         from models.jack_engine import brief_for_vika
         # Формат поста (рилс / карусель / life pic …) — часть задания, а не догадка Джека.
-        _fmt_now = POST_FORMATS.get(item.get("format", ""), "") if item.get("format") else ""
+        _fmt_now = _formats().get(item.get("format", ""), "") if item.get("format") else ""
         _extra = (f"Формат поста: {_fmt_now}. {wish}".strip() if _fmt_now else wish)
         with st.spinner(f"🐾 Джек пишет ТЗ для {who_gen}…"):
             txt = brief_for_vika(title=item["title"], pillar=item["pillar"],
@@ -989,7 +1045,9 @@ def _brief_editor(pid: str, item: dict, entry: dict, brand: str, market: str, da
     saved_txt = entry.get("text", "")
     if saved_txt:
         st.markdown(f"**📝 {doc[:1].upper() + doc[1:]}:**")
-        if threads:
+        if threads and sb_kind == "article":
+            st.markdown(saved_txt)
+        elif threads:
             # Пост показываем строка в строку, как он уйдёт в ленту: markdown склеивал
             # строки и превращал «—» между частями ветки в продолжение абзаца.
             st.markdown("  \n".join(html.escape(l) if l.strip() != "—" else "———"
@@ -1054,11 +1112,15 @@ def _brief_editor(pid: str, item: dict, entry: dict, brand: str, market: str, da
 
     # Threads публикуем сами, после «да» — ни Notion, ни ClickUp тут не нужны.
     if saved_txt and threads:
-        st.caption(f"Части ветки разделены строкой «—», лимит 500 знаков на часть. "
-                   "Публикуем вручную, только после «да».")
+        if substack:
+            st.caption("Публикуем в Substack вручную, только после «да».")
+        else:
+            st.caption(f"Части ветки разделены строкой «—», лимит 500 знаков на часть. "
+                       "Публикуем вручную, только после «да».")
         try:
-            from models.jack_engine import check_threads_post
-            _issues = check_threads_post(saved_txt.split("\n\nТег:")[0])
+            from models.jack_engine import check_threads_post, check_substack_post
+            _issues = (check_substack_post(saved_txt, sb_kind or "note") if substack
+                       else check_threads_post(saved_txt.split("\n\nТег:")[0]))
         except Exception:
             _issues = []
         for _p in _issues:

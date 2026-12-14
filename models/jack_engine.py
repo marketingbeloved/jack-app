@@ -1358,6 +1358,154 @@ def threads_post(title: str, pillar: str = "", brand: str = "BelovedPets", extra
     return out
 
 
+# ─── Substack — письмо недели и Notes (бриф Марии, 2026-12-14, BP-Work/09 Substack) ──
+# Письмо: вс 8:00 NY, 800–1500 слов. Notes: 5 в неделю, 1–5 предложений, всегда с
+# картинкой, с подписью автора. Авторы по рубрикам — см. SUBSTACK_AUTHORS.
+SUBSTACK_NOTE_LIMIT = 500
+SUBSTACK_AUTHORS = {"health": "Darya", "behavior": "Masha", "ingredients": "Tanya"}
+SUBSTACK_DISCLAIMER = ("Our products are dietary supplements for pets and are not intended to "
+                       "diagnose, treat, cure or prevent any disease. Always consult your veterinarian.")
+_SUBSTACK_SELLING = (r"\bbuy now\b", r"\bshop now\b", r"\bdiscount", r"%\s*off", r"\bpromo code",
+                     r"\bsale\b", r"\bcoupon")
+
+
+def substack_author(pillar: str) -> str:
+    p = (pillar or "").lower()
+    return next((name for key, name in SUBSTACK_AUTHORS.items() if key in p), "")
+
+
+def _substack_note_body(text: str) -> str:
+    """Текст Note без служебной строки «Картинка: …»."""
+    return "\n".join(l for l in (text or "").split("\n")
+                     if not l.strip().lower().startswith("картинка:")).strip()
+
+
+def check_substack_post(text: str, kind: str = "note") -> list[str]:
+    """Претензии к тексту для Substack по брифу: заявления, продажа, длины, структура."""
+    problems: list[str] = []
+    body = (text or "").replace(SUBSTACK_DISCLAIMER, "")
+    bad = scan_claims(body)
+    if bad:
+        problems.append("запрещённые заявления: " + ", ".join(f"«{b}»" for b in bad))
+    sell = sorted({m.group(0) for p in _SUBSTACK_SELLING for m in re.finditer(p, body, re.I)})
+    if sell:
+        problems.append("скидки / «купи сейчас» (нельзя): " + ", ".join(f"«{x}»" for x in sell))
+    if kind == "note":
+        note = _substack_note_body(text)
+        if len(note) > SUBSTACK_NOTE_LIMIT:
+            problems.append(f"Note длиннее {SUBSTACK_NOTE_LIMIT} знаков ({len(note)})")
+        if not re.search(r"^\s*—\s*\w+\s*$", note, re.M):
+            problems.append("нет подписи автора в конце («— Masha»)")
+        return problems
+    words = len(re.findall(r"[A-Za-z']+", re.sub(r"\[[^\]]*\]", "", body)))
+    if not 800 <= words <= 1500:
+        problems.append(f"письмо {words} слов, нужно 800–1500")
+    m = re.search(r"^#\s+(.+)$", body, re.M)
+    if m and not 9 <= len(m.group(1).split()) <= 17:
+        problems.append(f"заголовок {len(m.group(1).split())} слов, нужно 9–17")
+    if not re.search(r"^##\s*When to call the vet", body, re.M | re.I):
+        problems.append("нет блока «When to call the vet»")
+    if len(re.findall(r"https?://", body)) > 1:
+        problems.append("больше одной ссылки")
+    if re.search(r"supplement|chews?\b|drops\b", body, re.I) and SUBSTACK_DISCLAIMER not in (text or ""):
+        problems.append("в письме есть добавки, но нет обязательного дисклеймера")
+    return problems
+
+
+def substack_post(title: str, pillar: str = "", brand: str = "BelovedPets", kind: str = "note",
+                  extra: str = "") -> str:
+    """Готовый текст для Substack: kind='article' — письмо недели, 'note' — Note."""
+    system = _system_prompt(brand)
+    for mod, fn in (("models.jack_lessons", "render_rules_for_prompt"),
+                    ("models.audience_insights", "render_for_prompt")):
+        try:
+            system += getattr(__import__(mod, fromlist=[fn]), fn)(brand)
+        except Exception:
+            pass
+    author = substack_author(pillar)
+    rubric = next((r for r in ("Health", "Behavior", "Ingredients") if r.lower() in (pillar or "").lower()), "")
+    sign = author or "<имя автора>"
+    common = textwrap.dedent(f"""\
+        ОБЩИЕ ПРАВИЛА (издание Beloved Pets на Substack, читатели в США, английский):
+        - Пишет живой человек — {sign}{f', рубрика {rubric}' if rubric else ''}. От первого лица,
+          тепло и честно, как pet parent pet parent'у. НЕ ветеринар — не выдавай себя за врача.
+        - Позиция: Supplement, NOT a Medicine — ничего не лечим и не обещаем.
+        - НЕ придумывай факты, цифры, исследования, цитаты и истории. Где нужна личная история
+          или факт из исследования, которого нет в пожеланиях, — поставь заглушку в квадратных
+          скобках по-русски, напр. [{sign}: 2–3 предложения — случай с твоим питомцем] или
+          [факт: проверить источник].
+        - Товар — ТОЛЬКО если Мария назвала его в пожеланиях, название как она дала, ничего не
+          додумывай о составе. Без скидок, цен и «buy now / shop now».
+        - Запрещено: cure / treat (глагол) / heal / remedy / relief / prevent / UTI / infection /
+          disease / medicine (кроме фразы «not a medicine») / antibiotic / anti-anxiety / kidney /
+          FDA approved / 100% safe / guaranteed / clinically proven / vet-developed /
+          vet-formulated / vet approved / Made in USA / organic. «Lab tested in the USA» — только про лакомства.
+    """)
+    if kind == "article":
+        if rubric == "Ingredients":
+            body_rules = textwrap.dedent("""\
+                - Разбор ингредиента 3–5 блоками «## …»: что это; что известно из исследований;
+                  что НЕ доказано; где искать его на этикетке (как читать состав).""")
+        else:
+            body_rules = "- 3–5 блоков «## …» с конкретной пользой: что заметить, что сделать, шаг за шагом."
+        task = textwrap.dedent(f"""\
+            Напиши ПИСЬМО недели для Substack Beloved Pets.
+
+            Тема из календаря: "{title}"
+            Рубрика / пиллар: {pillar or '(не указана)'}
+            Пожелания Марии: {extra or '(нет)'}
+
+            СТРУКТУРА (бриф издания):
+            - Markdown. Строка 1 — заголовок «# …», 9–17 слов, с конкретной пользой для читателя.
+            - Строка 2 — подзаголовок курсивом, ровно 1 предложение.
+            - Личное начало, 2–3 предложения: случай с питомцем автора или вопрос читателя
+              (если в пожеланиях нет истории — заглушка в [ ]).
+        """) + body_rules + textwrap.dedent(f"""
+            - 2–4 места для живых фото — строкой [Фото: что на нём] между блоками.
+            - Блок «## When to call the vet» — короткий список признаков, когда звонить ветеринару.
+            - В конце максимум 1 абзац о нашем товаре и одна ссылка — только если товар назван
+              в пожеланиях; иначе этот абзац не пиши.
+            - Вопрос читателям для комментариев.
+            - Подпись последней строкой текста: «— {sign}».
+            - Если упоминаются добавки — после подписи дисклеймер дословно:
+              {SUBSTACK_DISCLAIMER}
+            - Объём: 800–1500 слов, целься примерно в 1100 (без заглушек в [ ]).
+        """)
+        timeout = 300
+    else:
+        task = textwrap.dedent(f"""\
+            Напиши Note для Substack Beloved Pets — короткий пост в ленту Notes.
+
+            Тема из календаря: "{title}"
+            Рубрика / пиллар: {pillar or '(не указана)'}
+            Пожелания Марии: {extra or '(нет)'}
+
+            ФОРМАТ NOTE:
+            - 1–5 предложений, до {SUBSTACK_NOTE_LIMIT} знаков. Одна мысль: наблюдение, маленький
+              совет, мнение или вопрос. Можно 1–2 эмодзи (🐾 🧡 ✨), без хэштегов.
+            - Последняя строка текста — подпись автора: «— {sign}».
+            - Note всегда публикуется с картинкой: после подписи отдельной строкой по-русски
+              «Картинка: …» — какое фото/картинка подойдёт (одна фраза).
+        """)
+        timeout = 120
+    user = task + "\n" + common + "\nВыдай только текст (без вступлений и без ``` )."
+    out = call_claude(user, system, timeout=timeout)
+    if out.startswith("__ERROR__"):
+        return "⚠️ " + out.replace("__ERROR__", "").strip()
+    out = re.sub(r"^```(?:markdown)?\s*|\s*```$", "", out.strip()).strip()
+    problems = check_substack_post(out, kind)
+    if problems:
+        fix = (user + "\n\nПРЕДЫДУЩИЙ ВАРИАНТ ЗАБРАКОВАН:\n" + "\n".join(f"- {p}" for p in problems)
+               + "\n\nПерепиши целиком без этих ошибок.\n\nПредыдущий вариант:\n" + out)
+        second = call_claude(fix, system, timeout=timeout)
+        if not second.startswith("__ERROR__"):
+            second = re.sub(r"^```(?:markdown)?\s*|\s*```$", "", second.strip()).strip()
+            left = check_substack_post(second, kind)
+            out = second if not left else (
+                "⚠️ Проверка: " + "; ".join(left) + "\n(исправь вручную)\n\n" + second)
+    return out
+
+
 # ─── Notion publish (Approve → write ТЗ to Dina) ────────────────────────────
 
 def _scenes_to_table(concept: dict) -> list[dict]:

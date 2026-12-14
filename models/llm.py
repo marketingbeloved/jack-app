@@ -22,7 +22,13 @@ def _gemini_request(url: str, body: dict, timeout: int, attempts: int = 4) -> tu
             r = requests.post(url, json=body, timeout=timeout)
             if r.status_code == 200:
                 try:
-                    return r.json()["candidates"][0]["content"]["parts"][0]["text"].strip(), ""
+                    # Длинный ответ Gemini приходит несколькими частями — берём все
+                    # (раньше бралась только первая, и длинные тексты обрывались).
+                    parts = r.json()["candidates"][0]["content"]["parts"]
+                    text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+                    if not text.strip():
+                        raise ValueError("empty")
+                    return text.strip(), ""
                 except Exception:
                     return "", "⚠️ Gemini вернул пустой ответ — попробуй ещё раз."
             if r.status_code in (429, 500, 503) and i < attempts - 1:
