@@ -138,11 +138,14 @@ def month_skeleton(year: int, month: int, *,
         weeks.append(current)
 
     # First slot of every week = the fixed blogger-photo post, Vika's.
+    # Неделя из одного дня (1 января — пятница) фото не получает: иначе два фото подряд
+    # (решение Марии 2026-12-14).
     for week in weeks:
-        week[0]["format"] = "blogger_photo"
-        week[0]["owner"] = photo_owner
-        for slot in week[1:]:
+        for slot in week:
             slot["owner"] = video_owner
+        if len(week) >= 2 or len(weeks) == 1:
+            week[0]["format"] = "blogger_photo"
+            week[0]["owner"] = photo_owner
     return weeks
 
 
@@ -811,8 +814,12 @@ def develop_ideas(ideas: list[dict], strategy: dict, year: int, *, brand: str = 
     from models.plan_analytics import _FORMAT_LABELS
     _year = year
     out: list[dict] = []
-    for k in range(0, len(ideas), 6):
-        chunk = ideas[k:k + 6]
+    # Пачки по 3, а что не вернулось — ещё раз по одной: длинный ответ обрывался,
+    # и терялась вся пачка (январь 2027: 6 из 8 идей пропали).
+    chunks = [ideas[k:k + 3] for k in range(0, len(ideas), 3)]
+    retried: set[str] = set()
+    while chunks:
+        chunk = chunks.pop(0)
         lines = [f'- [{i["id"]}] {i["date"]} — {"ИЗ БАНКА ИДЕЙ: " if i.get("bank_id") else ""}«{i["title"]}»'
                  + (f' [формат: {_FORMAT_LABELS.get(i["format"], i["format"])}]'
                     if i.get("format") in _ALLOWED_FORMATS else "")
@@ -858,13 +865,18 @@ def develop_ideas(ideas: list[dict], strategy: dict, year: int, *, brand: str = 
     "why": "как пост раскрывает идею команды"}}
 ]}}
 """
-        parsed = _parse_json(call_claude(prompt, _system_prompt(brand) + _rules_block(brand), timeout=300))
-        if parsed.get("error"):
-            continue
-        got = {str(p.get("idea_id")): p for p in parsed.get("posts") or [] if isinstance(p, dict)}
+        try:
+            parsed = _parse_json(call_claude(prompt, _system_prompt(brand) + _rules_block(brand), timeout=300))
+        except Exception:  # noqa: BLE001
+            parsed = {"error": "call failed"}
+        got = ({} if parsed.get("error") else
+               {str(p.get("idea_id")): p for p in parsed.get("posts") or [] if isinstance(p, dict)})
         for i in chunk:
             post = got.get(i["id"])
             if not post:
+                if i["id"] not in retried:
+                    retried.add(i["id"])
+                    chunks.append([i])
                 continue
             d, m = (int(x) for x in i["date"].split(".")[:2])
             slot = {"date": i["date"], "iso": date(year, m, d).isoformat(),

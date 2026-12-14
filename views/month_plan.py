@@ -190,6 +190,7 @@ def _offer_saved_draft(brand: str, year: int, month: int, month_label: str) -> N
                  use_container_width=True):
         st.session_state["gen_month_posts"] = draft["posts"]
         st.session_state["gen_month_strategy"] = draft.get("strategy") or {}
+        st.session_state["gen_month_errors"] = draft.get("errors") or []
         st.session_state["gen_month_brand"] = brand
         st.session_state["gen_month_label"] = month_label
         st.session_state["gen_month_failed"] = []
@@ -316,7 +317,7 @@ def _build_month(plan_generator, weeks, analysis, gy, gm, brand, market, extra,
         try:
             from datetime import datetime
             from models import shared_store
-            shared_store.put_json(key, {"posts": posts, "strategy": strategy, "author": "Джек",
+            shared_store.put_json(key, {"posts": posts, "strategy": strategy, "author": "Джек", "errors": errors,
                                         "created": datetime.now().strftime("%d.%m %H:%M")})
         except Exception:
             pass
