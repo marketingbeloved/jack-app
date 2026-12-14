@@ -217,6 +217,127 @@ def place_bank_ideas(weeks: list[list[dict]], bank: list[dict]) -> list[dict]:
     return placed
 
 
+# ─── Разнообразие товаров (решение Марии 2026-12-14: «Hip & Joint 2 раза в месяц?!») ───
+
+def product_family(name: str) -> str:
+    """Товар без размера, вкуса и пачки: «Creamy Lickable Cat Treats — Tuna Mix, 12 tubes» →
+    «creamy lickable cat treats». Два поста на одну семью = повтор товара."""
+    name = re.sub(r"^⚠️[^:]*:\s*", "", (name or "").strip())
+    if not name or name.lower().startswith(("вся линейка", "бренд")):
+        return ""
+    try:
+        from models.products import find_exact, find_mentioned, short_name
+        hit = find_exact(name, "BelovedPets") or find_mentioned(name, "BelovedPets") \
+            or find_exact(name, "Tobydic") or find_mentioned(name, "Tobydic")
+        if hit:
+            name = short_name(hit["title"])
+    except Exception:
+        pass
+    name = re.sub(r"^(beloved pets|tobydic)\s+", "", name, flags=re.I)
+    name = re.split(r"\s+[—–-]\s+|,|\(", name)[0]
+    name = re.sub(r"\b(soft|for (dogs|cats)( & (dogs|cats))?|\d+[\w.]*)\b", " ", name, flags=re.I)
+    fam = re.sub(r"\s+", " ", name).strip().lower()
+    # «Creamy Lickable Tuna Mix» → семья каталога «creamy lickable cat treats»
+    cat = _catalog_families()
+    if fam and fam not in cat:
+        words = set(fam.split())
+        best = max(cat, key=lambda c: len(words & set(c.split())), default="")
+        common = len(words & set(best.split())) if best else 0
+        if common >= 2 and common >= 0.5 * min(len(words), len(best.split())):
+            fam = best
+    return fam
+
+
+_CAT_FAMS: list[str] = []
+
+
+def _catalog_families() -> list[str]:
+    if not _CAT_FAMS:
+        try:
+            from models.products import brand_products, short_name
+            for b in ("BelovedPets", "Tobydic"):
+                for p in brand_products(b):
+                    n = re.sub(r"^(beloved pets|tobydic)\s+", "", short_name(p["title"]), flags=re.I)
+                    n = re.split(r"\s+[—–-]\s+|,|\(", n)[0]
+                    n = re.sub(r"\b(soft|for (dogs|cats)( & (dogs|cats))?|\d+[\w.]*)\b", " ", n, flags=re.I)
+                    n = re.sub(r"\s+", " ", n).strip().lower()
+                    if n and n not in _CAT_FAMS:
+                        _CAT_FAMS.append(n)
+        except Exception:
+            pass
+    return _CAT_FAMS
+
+
+_TREAT_RE = re.compile(r"treat|jerky|bone|stick|cube|topper|wrap|biscuit|kabob|lickable|fillet|strip|slice", re.I)
+
+
+def assign_photo_products(weeks: list[list[dict]], brand: str, month: int,
+                          avoid_text: str = "") -> None:
+    """Товар для каждого «фото от блогера» — заранее, по кругу, без повторов в месяце и
+    без тех, что мелькали в последних месяцах (avoid_text — их названия). Джек пишет
+    надпись под заданный товар, а не выбирает в пятый раз Hip & Joint."""
+    try:
+        from models.products import brand_products, short_name
+        titles = [p["title"] for p in brand_products(brand)]
+    except Exception:
+        return
+    fams: dict[str, str] = {}
+    for t in titles:
+        f = product_family(t)
+        if f and f not in fams:
+            fams[f] = re.split(r",| ×|\(", short_name(t))[0].strip()
+    if not fams:
+        return
+    avoid = (avoid_text or "").lower()
+    order = list(fams)
+    k = (month * 7) % len(order)                    # каждый месяц круг стартует с другого места
+    order = order[k:] + order[:k]
+    ranked = [f for f in order if f not in avoid] + [f for f in order if f in avoid]
+    sup = [f for f in ranked if not _TREAT_RE.search(f)]
+    tre = [f for f in ranked if _TREAT_RE.search(f)]
+    fresh = [x for pair in zip(sup, tre) for x in pair] + sup[len(tre):] + tre[len(sup):]  # добавка / лакомство
+    taken: set[str] = set()
+    for w in weeks:
+        for slot in w:
+            if slot.get("format") == "blogger_photo" and not slot.get("fixed"):
+                f = next((x for x in fresh if x not in taken), None)
+                if f:
+                    taken.add(f)
+                    slot["product"] = fams[f]
+
+
+def month_posts_block(posts: list[dict]) -> str:
+    """Что уже написано в этом месяце — чтобы следующая неделя не повторяла товар и мысль."""
+    if not posts:
+        return ""
+    lines = ["УЖЕ НАПИСАНО В ЭТОМ МЕСЯЦЕ — НЕ повторяй ни товар (даже в другом размере или вкусе), "
+             "ни тему, ни мысль хука:"]
+    for p in posts:
+        lines.append(f"  • {p.get('date')} [{p.get('format')}] «{p.get('title')}» · товар: "
+                     f"{p.get('product') or '—'} · хук: {(p.get('hook') or '')[:90]}")
+    fams = sorted({product_family(p.get("product", "")) for p in posts} - {""})
+    if fams:
+        lines.append("ЗАНЯТЫЕ ТОВАРЫ (не брать): " + "; ".join(fams))
+    return "\n".join(lines)
+
+
+def mark_month_repeats(posts: list[dict]) -> None:
+    """Пометить повтор товара или темы внутри месяца (что проскочило мимо промпта)."""
+    seen_f: dict[str, str] = {}
+    seen_t: list[tuple[str, str]] = []
+    for p in sorted(posts, key=lambda x: x.get("iso", "")):
+        f = product_family(p.get("product", ""))
+        if f and f in seen_f:
+            p["repeat"] = f"товар уже есть {seen_f[f]}"
+        elif f:
+            seen_f[f] = p.get("date", "")
+        t = re.sub(r"^фото от блогера\s*·\s*", "", p.get("title", ""))
+        sim = similar_to_history(t, [x for x, _ in seen_t]) if t else ""
+        if sim and not p.get("repeat"):
+            p["repeat"] = "тема похожа на " + next(d for x, d in seen_t if x == sim) + f" «{sim}»"
+        seen_t.append((t, p.get("date", "")))
+
+
 def free_slots(weeks: list[list[dict]]) -> int:
     return sum(1 for w in weeks for s in w if not s.get("fixed"))
 
@@ -705,7 +826,8 @@ def generate_week(week_slots: list[dict], strategy: dict, analysis: dict,
                   extra: str = "", owner_names: dict[str, str] | None = None,
                   team_roles: dict[str, str] | None = None,
                   ideas: list[dict] | None = None,
-                  bank: list[dict] | None = None) -> list[dict]:
+                  bank: list[dict] | None = None,
+                  month_posts: list[dict] | None = None) -> list[dict]:
     """Fill one week's FREE slots with real posts — hook, script, caption. Returns [] on failure.
 
     Slots marked `fixed` (the team already put a post there) are shown to the model as
@@ -731,9 +853,12 @@ def generate_week(week_slots: list[dict], strategy: dict, analysis: dict,
     slot_lines = []
     for s in week_slots:
         if s["format"] == "blogger_photo":
+            prod = s.get("product")
             slot_lines.append(
                 f'- {s["date"]} ({s["weekday"]}) — ЗАФИКСИРОВАНО: «фото от блогера», '
-                f'исполнитель {who(s["owner"])}. title: "фото от блогера · <товар в 2-4 словах>".')
+                f'исполнитель {who(s["owner"])}. '
+                + (f'ТОВАР ЗАДАН: {prod} (не меняй). title: "фото от блогера · {prod}".' if prod else
+                   'title: "фото от блогера · <товар в 2-4 словах>".'))
         else:
             slot_lines.append(
                 f'- {s["date"]} ({s["weekday"]}) — свободный слот, исполнитель {who(s["owner"])}. '
@@ -765,8 +890,10 @@ def generate_week(week_slots: list[dict], strategy: dict, analysis: dict,
 {_catalog_block(brand, market=market)}
 {team_ideas_block(ideas or [])}
 
-Уже занятые темы в этом месяце — НЕ повторяй:
+Уже занятые темы (прошлые месяцы и этот) — НЕ повторяй:
 {'; '.join(used[-40:]) or '(пока пусто)'}
+
+{month_posts_block(month_posts or [])}
 
 СЛОТЫ НЕДЕЛИ (ровно столько постов, ни больше ни меньше, даты не меняй):
 {chr(10).join(slot_lines)}
@@ -804,7 +931,8 @@ def ideas_to_develop(ideas: list[dict]) -> list[dict]:
 
 def develop_ideas(ideas: list[dict], strategy: dict, year: int, *, brand: str = "BelovedPets",
                   market: str = "US", extra: str = "",
-                  team_roles: dict[str, str] | None = None) -> list[dict]:
+                  team_roles: dict[str, str] | None = None,
+                  month_posts: list[dict] | None = None) -> list[dict]:
     """Развернуть идеи команды из ячеек плана в полноценные посты (решение Марии 2026-11-13).
 
     Раньше Джек дни с идеями команды просто пропускал: в плане оставалось одно название
@@ -837,6 +965,8 @@ def develop_ideas(ideas: list[dict], strategy: dict, year: int, *, brand: str = 
 
 {_catalog_block(brand, market=market)}
 
+{month_posts_block(month_posts or [])}
+
 ИДЕИ КОМАНДЫ (id в квадратных скобках):
 {chr(10).join(lines)}
 
@@ -850,6 +980,8 @@ def develop_ideas(ideas: list[dict], strategy: dict, year: int, *, brand: str = 
 - Смысл идеи — главный. Не подменяй её своей. Можно усилить хук и упаковку.
 - Формат: если он понятен из названия — бери его; иначе выбери сам
   (carousel / static / animation / reel). «фото от блогера» оставляй только если так в названии.
+- У КАЖДОЙ идеи — РАЗНЫЙ товар, и не из списка «ЗАНЯТЫЕ ТОВАРЫ». В каталоге десятки
+  товаров (добавки, лакомства, топперы, ошейники) — используй ширину линейки.
 - Товар выбери из каталога, если идея про товар или товар естественно в неё ложится.
   Идея про бренд в целом — `product` «вся линейка».
 
@@ -914,6 +1046,11 @@ def _check_product(name: str, brand: str) -> str:
         if not brand_products(brand):
             return name                      # каталог не загрузился — сверять не с чем
         p = find_exact(name, brand) or find_mentioned(name, brand)
+        if not p:                            # короткое имя: «Calming Soft Chews», «Hip & Joint Chews»
+            fam = product_family(name)
+            same = [x for x in brand_products(brand) if fam and product_family(x["title"]) == fam]
+            words = set(re.findall(r"\w+", name.lower()))
+            p = max(same, key=lambda x: len(words & set(re.findall(r"\w+", x["title"].lower()))), default=None)
         if not p and other_brand_product(name, brand):
             return f"⚠️ товар другого бренда, заменить: {name}"
     except Exception:
@@ -983,7 +1120,7 @@ def _normalise(posts: list[dict], slots: list[dict],
         if fmt != "blogger_photo" and team_roles:
             owner = owner_for_format(fmt, team_roles, owner)
 
-        product = _check_product(_s(post.get("product")), brand)[:160]
+        product = _check_product(slot.get("product") or _s(post.get("product")), brand)[:160]
         title = (_s(post.get("title"))).strip()[:120] or "(без темы)"
         if fmt == "blogger_photo":
             title = _blogger_title(title, product)

@@ -258,6 +258,10 @@ def _build_month(plan_generator, weeks, analysis, gy, gm, brand, market, extra,
     placed_ids = {i["bank_id"] for i in placed}
     bank_in_month = [b for b in bank if b["id"] in placed_ids]
     recent = plan_analytics.recent_titles(brand, gm)
+    plan_generator.assign_photo_products(weeks, brand, gm, avoid_text=" ".join(recent[:40]))
+    # Товары фото уже заняты — чтобы рилс 1.01 не взял тот же товар, что фото 4.01.
+    reserved = [{"date": s["date"], "format": "blogger_photo", "title": "фото от блогера (запланировано)",
+                 "product": s["product"]} for w in weeks for s in w if s.get("product")]
     strategy = plan_generator.month_strategy(analysis, gy, gm, brand, extra,
                                              slots=plan_generator.free_slots(weeks),
                                              ideas=(ideas or []) + placed, bank=bank_in_month,
@@ -281,7 +285,7 @@ def _build_month(plan_generator, weeks, analysis, gy, gm, brand, market, extra,
             got = plan_generator.generate_week(
                 week, strategy, analysis, i, len(weeks), brand=brand, market=market,
                 used_titles=used, extra=extra, owner_names=name_map, team_roles=roles,
-                ideas=(ideas or []) + placed, bank=[])
+                ideas=(ideas or []) + placed, bank=[], month_posts=reserved + posts)
         except Exception as e:  # noqa: BLE001 — одна неделя не должна ронять весь месяц
             errors.append(f"неделя {i}: {type(e).__name__}: {str(e)[:150]}")
             got = []
@@ -297,7 +301,8 @@ def _build_month(plan_generator, weeks, analysis, gy, gm, brand, market, extra,
                  f"Разворачивает ваши идеи: из плана {len(to_develop) - len(placed)}, из банка {len(placed)}…")
         try:
             posts.extend(plan_generator.develop_ideas(
-                to_develop, strategy, gy, brand=brand, market=market, extra=extra, team_roles=roles))
+                to_develop, strategy, gy, brand=brand, market=market, extra=extra, team_roles=roles,
+                month_posts=reserved + posts))
         except Exception as e:  # noqa: BLE001
             errors.append(f"идеи команды: {type(e).__name__}: {str(e)[:150]}")
         done = {p.get("idea_id") for p in posts} | {"bank-" + p["bank_id"] for p in posts if p.get("bank_id")}
@@ -306,6 +311,7 @@ def _build_month(plan_generator, weeks, analysis, gy, gm, brand, market, extra,
                 errors.append(f"{i['date']} «{i['title'][:60]}» — не развернулась, нажмите «Сгенерировать» ещё раз "
                               f"или допишите ТЗ в ячейке")
         posts.sort(key=lambda p: p.get("iso", ""))
+    plan_generator.mark_month_repeats(posts)
     history = plan_generator._history_titles(analysis, n=300, recent=recent)
     for p in posts:
         if not p.get("idea_id"):
@@ -431,7 +437,8 @@ def _preview(brand: str, owners: dict) -> None:
         tags = ("💡 ваша идея · " if p.get("idea_id") else "") + \
                ("🏦 из банка · " if p.get("bank_id") else "") + \
                ("🧪 эксперимент · " if p.get("experiment") else "") + \
-               ("♻️ похоже на прошлое · " if p.get("similar_to") else "")
+               ("♻️ похоже на прошлое · " if p.get("similar_to") else "") + \
+               ("🔁 повтор в месяце · " if p.get("repeat") else "")
         head = (f'{p["date"]} · {tags}{_FMT_RU.get(p["format"], p["format"])} · {owner_name} — '
                 f'{p["title"]}')
         with st.expander(head, expanded=False):
@@ -441,6 +448,8 @@ def _preview(brand: str, owners: dict) -> None:
             st.markdown(plan_generator._brief_text(p))   # ровно то, что ляжет в ячейку
             if p.get("concept"):
                 st.caption(f'💡 Концепт: {p["concept"]}')
+            if p.get("repeat"):
+                st.warning(f'🔁 Повтор внутри месяца: {p["repeat"]}. Поменяй товар или тему перед заливкой.')
             if p.get("similar_to"):
                 st.warning(f'♻️ Похоже на прошлый пост «{p["similar_to"]}» — проверь, не повтор ли.')
             if p.get("experiment"):
