@@ -628,7 +628,46 @@ def _render_calendar(year: int, month: int, plan: dict, briefs: dict, brand: str
                 _render_cell(d, key, plan.get(key, []), briefs, brand, market, owners)
 
 
+
+def _recovery_panel() -> None:
+    """🛟 Версии ТЗ, которые есть на сервере сайта, но не в общей базе (2026-12-15)."""
+    try:
+        from models import plan_briefs
+        diffs = plan_briefs.server_only_versions()
+    except Exception as e:  # noqa: BLE001
+        st.caption(f"🛟 Проверка версий ТЗ не удалась: {e}")
+        return
+    if not diffs:
+        return
+    diffs.sort(key=lambda d: d["server"].get("updated", ""), reverse=True)
+    with st.expander(f"🛟 Найдены версии ТЗ, которых нет в базе: {len(diffs)} — проверьте и верните",
+                     expanded=True):
+        st.caption("Это копии ваших сохранений на сервере сайта. В общую базу они не дошли. "
+                   "Время в ТЗ — UTC (на 2 часа меньше Киева).")
+        import json as _json
+        st.download_button("⬇️ Скачать все версии с сервера (JSON)",
+                           _json.dumps(diffs, ensure_ascii=False, indent=1),
+                           file_name="tz-server-versions.json", key="rec_dl")
+        if st.button("↩️ Вернуть ВСЕ версии с сервера в базу", key="rec_all"):
+            for d in diffs:
+                plan_briefs.restore_server_version(d["id"])
+            st.success(f"Вернула {len(diffs)} ТЗ.")
+            st.rerun()
+        for d in diffs[:60]:
+            sv, cl = d["server"], d["cloud"]
+            st.markdown(f"**{d['id']}** · {sv.get('title', '')} · сервер: {sv.get('updated', '—')} · "
+                        f"база: {cl.get('updated', 'нет') if cl else 'нет'}"
+                        + (f"  \n🔗 {sv['link']}" if sv.get("link") and sv.get("link") != cl.get("link") else ""))
+            c1, c2 = st.columns(2)
+            c1.text_area("На сервере", sv.get("text", ""), height=120, key=f"rec_s_{d['id']}", disabled=True)
+            c2.text_area("В базе", cl.get("text", ""), height=120, key=f"rec_c_{d['id']}", disabled=True)
+            if st.button("↩️ Вернуть эту версию", key=f"rec_{d['id']}"):
+                plan_briefs.restore_server_version(d["id"])
+                st.rerun()
+
+
 def render():
+    _recovery_panel()
     brand = st.session_state.get("brand", "BelovedPets")
 
     st.radio("Канал", list(CHANNELS.keys()), format_func=CHANNELS.get, horizontal=True,

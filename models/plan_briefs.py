@@ -124,18 +124,21 @@ def save(post_id: str, text: str, *, title: str = "", pillar: str = "",
                 entry["clickup_url"] = prev
 
     keep = entry if (text or link) else None
+    # Сначала копия в файл (раньше шла ПОСЛЕ базы и при сбое базы не делалась вовсе).
+    try:
+        _file_save(post_id, keep)
+    except Exception:
+        pass
     sb = _supabase()
     if sb:
         if keep is None:
             _sb_delete(sb, post_id)
         else:
-            _sb_upsert(sb, post_id, entry, updated)
-    # Always mirror to the local file too — a durable backup so ТЗ never get lost
-    # if Supabase is unreachable or secrets aren't loaded for some run.
-    try:
-        _file_save(post_id, keep)
-    except Exception:
-        pass
+            try:
+                _sb_upsert(sb, post_id, entry, updated)
+            except Exception as e:  # noqa: BLE001
+                raise RuntimeError(f"ТЗ НЕ сохранилось в общую базу ({e}). Копия есть на сервере — "
+                                   f"нажмите «Сохранить» ещё раз через минуту.") from e
 
 
 def save_many(entries: dict[str, dict]) -> None:
@@ -189,8 +192,10 @@ def _sb_upsert(sb, post_id: str, entry: dict, updated: str) -> None:
     url, key = sb
     h = _sb_headers(key)
     h["Prefer"] = "resolution=merge-duplicates"
-    requests.post(f"{url}/rest/v1/plan_briefs", headers=h, timeout=15,
-                  data=json.dumps([{"post_id": post_id, "data": entry, "updated": updated}]))
+    r = requests.post(f"{url}/rest/v1/plan_briefs", headers=h, timeout=15,
+                      data=json.dumps([{"post_id": post_id, "data": entry, "updated": updated}]))
+    if r.status_code not in (200, 201, 204):   # раньше молчали — и правки терялись
+        raise RuntimeError(f"база не приняла ТЗ (HTTP {r.status_code})")
 
 
 def _sb_upsert_many(sb, entries: dict[str, dict]) -> None:
@@ -228,3 +233,36 @@ def _file_save(post_id: str, entry: dict | None) -> None:
     else:
         data[post_id] = entry
     STORE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def server_only_versions() -> list[dict]:
+    """Версии ТЗ из файла на сервере, которые отличаются от общей базы (после потери
+    2026-12-15: запись в базу могла молча не пройти, а копия в файле осталась)."""
+    sb = _supabase()
+    if not sb:
+        return []
+    cloud = _sb_load_all(sb)
+    if not cloud:
+        return []
+    skip = ("notion_url", "clickup_url")
+    out = []
+    for pid, loc in _file_load_all().items():
+        if not isinstance(loc, dict) or not (loc.get("text") or loc.get("link")):
+            continue
+        cl = cloud.get(pid) or {}
+        a = {k: v for k, v in loc.items() if k not in skip}
+        b = {k: v for k, v in cl.items() if k not in skip}
+        if a != b:
+            out.append({"id": pid, "server": loc, "cloud": cl})
+    return out
+
+
+def restore_server_version(pid: str) -> None:
+    sb = _supabase()
+    loc = _file_load_all().get(pid)
+    if sb and loc:
+        cl = _sb_load_all(sb).get(pid) or {}
+        for k in ("notion_url", "clickup_url"):        # ссылки на задачи из базы не теряем
+            if cl.get(k) and not loc.get(k):
+                loc[k] = cl[k]
+        _sb_upsert(sb, pid, loc, loc.get("updated", ""))
