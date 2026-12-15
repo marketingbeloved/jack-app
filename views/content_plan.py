@@ -460,8 +460,10 @@ def load_plan(brand: str) -> dict:
             return cloud
     except RuntimeError:
         raise
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001
+        # Раньше тут молча отдавался шаблон июня, и следующее сохранение затирало весь план.
+        raise RuntimeError(f"Не удалось прочитать контент-план ({type(e).__name__}). Обновите "
+                           f"страницу. Ничего не сохранено и не стёрто.") from e
     return dict(seed)
 
 
