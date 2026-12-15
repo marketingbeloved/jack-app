@@ -447,21 +447,47 @@ def load_plan(brand: str) -> dict:
         if shared_store.configured():
             cloud = shared_store.get_json(_plan_key(brand), None)
             if cloud is None:
-                if seed:
+                # Засевать шаблоном — ТОЛЬКО если база ответила «такого ключа нет».
+                # Сбой сети раньше принимался за «плана нет», и шаблон стирал весь план.
+                try:
+                    missing = not shared_store.exists(_plan_key(brand))
+                except shared_store.StoreUnavailable:
+                    raise RuntimeError("База контент-плана не ответила — обновите страницу через минуту. "
+                                       "Ничего не сохранено и не стёрто.")
+                if missing and seed:
                     shared_store.put_json(_plan_key(brand), seed)
                 return dict(seed)
             return cloud
+    except RuntimeError:
+        raise
     except Exception:
         pass
     return dict(seed)
 
 
 def _save_plan(brand: str, plan: dict) -> None:
+    """Сохранить план. Страховки после потери плана 2026-12-15:
+    • копия прошлой версии на каждый день (ключ plan_..._backup_ГГГГММДД, 14 дней в базе);
+    • если новый план «худеет» больше чем на 3 дня разом — не сохраняем: это сбой, а не правка."""
+    from datetime import date
+    from models import shared_store
+    key = _plan_key(brand)
     try:
-        from models import shared_store
-        shared_store.put_json(_plan_key(brand), plan)
+        current = shared_store.get_json(key, None)
     except Exception:
-        pass
+        current = None
+    if isinstance(current, dict) and current:
+        lost = [d for d in current if d not in plan]
+        if len(lost) > 3:
+            raise RuntimeError(f"Не сохраняю: из плана пропало бы {len(lost)} дней разом "
+                               f"({', '.join(sorted(lost)[:5])}…). Обновите страницу и повторите.")
+        try:
+            bkey = f"{key}_backup_{date.today():%Y%m%d}"
+            if shared_store.get_json(bkey, None) is None:
+                shared_store.put_json(bkey, current)
+        except Exception:
+            pass
+    shared_store.put_json(key, plan)
 
 
 def add_plan_post(brand: str, date_key: str, title: str, ptype: str, pillar: str,

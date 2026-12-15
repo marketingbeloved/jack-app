@@ -44,6 +44,28 @@ def _pid(key: str) -> str:
     return f"__{key}__"
 
 
+class StoreUnavailable(RuntimeError):
+    """База не ответила. Это НЕ «ключа нет» — путать нельзя: так 2026-12-15 стёрся весь
+    контент-план (сбой сети → «плана нет» → поверх записался июньский шаблон)."""
+
+
+def exists(key: str) -> bool:
+    """True — ключ есть, False — точно нет. Сбой базы → StoreUnavailable."""
+    sb = _supabase()
+    if not sb:
+        raise StoreUnavailable("Supabase не настроен")
+    import requests
+    url, k = sb
+    try:
+        r = requests.get(f"{url}/rest/v1/plan_briefs?post_id=eq.{_pid(key)}&select=post_id",
+                         headers=_headers(k), timeout=20)
+    except Exception as e:  # noqa: BLE001
+        raise StoreUnavailable(str(e)) from e
+    if r.status_code != 200:
+        raise StoreUnavailable(f"HTTP {r.status_code}")
+    return bool(r.json())
+
+
 def get_json(key: str, default=None):
     """Read the value stored under `key`, or `default` if missing / not configured."""
     sb = _supabase()
